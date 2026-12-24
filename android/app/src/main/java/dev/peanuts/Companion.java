@@ -125,7 +125,7 @@ public final class Companion {
         closeHere();   // back to the game when it is in front again
         CompanionBeside.update();   // not beside a game in the background
         tell(decidingGame, "away");
-        if (screenUp) { screenUp = false; CompanionScreen.close(); Log.i(TAG, "the game left the foreground: the companion's screen is closed until it is back"); }
+        if (screenUp) { screenUp = false; screenController = false; CompanionScreen.close(); Log.i(TAG, "the game left the foreground: the companion's screen is closed until it is back"); }
         GameScreen.away();
         if (shown != null) {
             // Hidden, not dismissed: a window made again came back black until the companion drew something new (its page is only sent when it changes)
@@ -227,7 +227,7 @@ public final class Companion {
 
     /** The companion's windows closed, to be shown again on another display */
     private static void closeWindows() {
-        if (screenUp) { screenUp = false; CompanionScreen.close(); }
+        if (screenUp) { screenUp = false; screenController = false; CompanionScreen.close(); }
         if (shown != null) {
             try { shown.dismiss(); } catch (RuntimeException ignored) {}
             shown = null;
@@ -241,6 +241,9 @@ public final class Companion {
     /** CompanionScreen shows the companion's page; false: it is only black, the screen a game on the TV left ({@link #cover}) */
     private static boolean screenPage;
     static boolean screenPage() { return screenPage; }
+    /** CompanionScreen shows the phone screen controller mode instead of a black cover */
+    private static boolean screenController;
+    static boolean screenController() { return screenController && !screenPage; }
     /** This run plays on a TV or monitor: Play on the TV started it there (Screens.TV), or moved it there when the TV came ({@link #toTv}) */
     private static boolean tvRun;
 
@@ -259,11 +262,21 @@ public final class Companion {
      */
     private static void cover(Activity game) {
         if (stopped || away || game.isFinishing() || game.isDestroyed()) return;
-        if (!(tvRun && Screens.onTv(game))) {
-            if (screenUp && !screenPage) { screenUp = false; CompanionScreen.close(); Log.i(TAG, "the game is on a screen of the device again: the black screen goes"); }
+        boolean onTvNow = Screens.onTv(game);
+        if (!onTvNow) {
+            if (screenUp && !screenPage) { screenUp = false; screenController = false; CompanionScreen.close(); Log.i(TAG, "the game is on a screen of the device again: the built-in screen cover goes"); }
             return;
         }
-        if (screenUp) {   // the page or the black screen is up: in front again after Home or Recents on its display
+        boolean wantController = onTvNow && PeanutsPrefs.tvPhoneController(game);
+        if (!wantController && !tvRun) {
+            if (screenUp && !screenPage) { screenUp = false; screenController = false; CompanionScreen.close(); Log.i(TAG, "the game is on the TV without phone controller mode: the built-in screen cover goes"); }
+            return;
+        }
+        if (screenUp) {   // the page, phone controller, or black screen is up: refresh mode or bring in front again after Home or Recents on its display
+            if (!screenPage && screenController != wantController) {
+                screenController = wantController;
+                startScreen(game, decidingGameName);
+            }
             if (!screenPage && !CompanionScreen.inFront() && SystemClock.uptimeMillis() - screenOpenedAt > SCREEN_OPENING_MS) screenToFront();
             return;
         }
@@ -273,12 +286,14 @@ public final class Companion {
         try {
             screenUp = true;
             screenPage = false;
+            screenController = wantController;
             screenOpenedAt = SystemClock.uptimeMillis();
             startScreen(game, decidingGameName);
-            Log.i(TAG, "the game is on the TV: the built-in screen is black meanwhile");
+            Log.i(TAG, wantController ? "the game is on the TV: the built-in screen shows phone controller mode" : "the game is on the TV: the built-in screen is black meanwhile");
         } catch (RuntimeException e) {
             screenUp = false;
-            Log.w(TAG, "the built-in screen was not made black: " + e);
+            screenController = false;
+            Log.w(TAG, "the built-in screen was not opened: " + e);
         }
     }
 
@@ -336,6 +351,7 @@ public final class Companion {
     static void screenGone() {
         if (!screenUp) return;
         screenUp = false;
+        screenController = false;
         Log.i(TAG, "the companion's screen was closed on its display: it opens again when the game is back in front");
     }
 
@@ -406,7 +422,7 @@ public final class Companion {
                     try { shown.hide(); } catch (RuntimeException ignored) {}
                     try { Bridge.present(false); } catch (UnsatisfiedLinkError ignored) {}   // as away(): the runtime is told, held fingers are released
                 }
-                if (screenUp && screenPage) { screenUp = false; screenPage = false; CompanionScreen.close(); }   // the companion on the built-in display (Swap screens, the TV)
+                if (screenUp && screenPage) { screenUp = false; screenPage = false; screenController = false; CompanionScreen.close(); }   // the companion on the built-in display (Swap screens, the TV)
                 tell(game, "none");
                 Log.i(TAG, "four-finger tap: the second screen is Android's until the next one");
                 return false;
@@ -439,6 +455,7 @@ public final class Companion {
         hidden = false;
         screenUp = false;
         screenPage = false;
+        screenController = false;
         tvRun = game.getIntent().getBooleanExtra(Screens.TV, false);
         home = displayOf(game);
         movedHomeAt = 0;
@@ -459,7 +476,7 @@ public final class Companion {
             }
             @Override public void onDisplayRemoved(int id) {
                 Log.i(TAG, "display " + id + " went away");
-                if (id == home && screenUp) { screenUp = false; CompanionScreen.close(); Log.i(TAG, "the game's display went away: the built-in screen is cleared before Android moves the game there"); }   // the black screen, or the page (shown again where it belongs, below)
+                if (id == home && screenUp) { screenUp = false; screenController = false; CompanionScreen.close(); Log.i(TAG, "the game's display went away: the built-in screen is cleared before Android moves the game there"); }   // the black screen, or the page (shown again where it belongs, below)
                 if (id == home) home = Display.INVALID_DISPLAY;   // the clip-on screen or the TV came off: the game stays where Android puts it (the built-in display)
                 if (allowed && shown != null && shown.getDisplay().getDisplayId() == id) { shown = null; show(game, gameName, dm); }
                 if (!allowed) { GameScreen.close(); if (!away) openPage(game); }
@@ -496,7 +513,7 @@ public final class Companion {
         ui.removeCallbacksAndMessages(null);
         if (held != null) { GameHold.stop(held); held = null; }
         if (shown != null) { try { shown.dismiss(); } catch (RuntimeException ignored) {} shown = null; }
-        screenUp = false; screenPage = false; tvRun = false; CompanionScreen.close();
+        screenUp = false; screenPage = false; screenController = false; tvRun = false; CompanionScreen.close();
         if (listenerDm != null && listener != null) { try { listenerDm.unregisterDisplayListener(listener); } catch (RuntimeException ignored) {} }
         listener = null; listenerDm = null;   // unregistered: the listener holds the game activity, and DisplayManager's listeners outlive it
     }
@@ -538,6 +555,7 @@ public final class Companion {
                 boolean wasBlack = screenUp;
                 screenUp = true;
                 screenPage = true;
+                screenController = false;
                 screenOpenedAt = SystemClock.uptimeMillis();
                 startScreen(game, gameName);   // over the black screen of a game on the TV: the same activity takes the page (CompanionScreen.onNewIntent)
                 Log.i(TAG, "companion on the built-in display (the game is on another one" + (wasBlack ? ", the black screen gives way" : "") + "; per-display focus "
@@ -547,6 +565,7 @@ public final class Companion {
                 tell(game, "shown");
             } catch (RuntimeException e) {
                 screenUp = false;
+                screenController = false;
                 Log.w(TAG, "companion not shown on the built-in display: " + e);
                 settle(game);
             }

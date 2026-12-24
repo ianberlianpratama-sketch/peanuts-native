@@ -2,6 +2,7 @@ package dev.peanuts;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.InputDevice;
@@ -12,6 +13,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+
+import dev.nxnative.android.PhoneController;
 
 /**
  * The companion page (CompanionPage) on the built-in, default display while the game runs on another one (Swap screens, dev.peanuts.Screens, or the app
@@ -35,7 +38,8 @@ public final class CompanionScreen extends Activity {
     static CompanionScreen current;
     private CompanionPage page;
     private Dialog panel;
-    private boolean started, running, resumed, top;
+    private View controllerView;
+    private boolean started, running, resumed, top, controllerMode;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -77,15 +81,46 @@ public final class CompanionScreen extends Activity {
         w.setAttributes(a);
     }
 
-    /** What the panel shows: the companion's page, or black while the game is on the TV (Companion.cover) until a companion takes this screen */
+    /** What the panel shows: the companion's page, phone controller mode, or black while the game is on the TV (Companion.cover) until a companion takes this screen */
     private void content(android.content.Intent i) {
         if (page != null || panel == null) return;   // the page stays once it is up
         Window p = panel.getWindow();
         if (Companion.screenPage()) {
+            if (controllerMode) {
+                PhoneController.release();
+                controllerView = null;
+                controllerMode = false;
+                running = false;
+            }
+            if (getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            }
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             page = new CompanionPage(this, p, i.getStringExtra("name"));   // the page makes the panel NOT_FOCUSABLE
             panel.setContentView(page.create());
             if (started && panel.isShowing()) run(true);
             return;
+        }
+        if (Companion.screenController()) {
+            if (controllerMode && controllerView != null) return;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            p.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);   // touches never steal gamepad/keyboard focus from GameActivity on DeX
+            controllerView = PhoneController.create(this, Companion.runningTitleId(), Companion::gameBack);
+            panel.setContentView(controllerView);
+            controllerMode = true;
+            if (started && panel.isShowing()) run(true);
+            return;
+        }
+        if (controllerMode) {
+            PhoneController.release();
+            controllerView = null;
+            controllerMode = false;
+            running = false;
+        }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         }
         p.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);   // as the page: a tap here never takes the controller from the game
         View black = new View(this);
@@ -108,9 +143,14 @@ public final class CompanionScreen extends Activity {
     }
 
     private void run(boolean on) {
-        if (page == null || on == running || on && (panel == null || !panel.isShowing())) return;
-        running = on;
-        if (on) page.start(); else page.stop();
+        if (on == running || on && (panel == null || !panel.isShowing())) return;
+        if (page != null) {
+            running = on;
+            if (on) page.start(); else page.stop();
+        } else if (controllerMode) {
+            running = on;
+            if (on) PhoneController.start(); else PhoneController.stop();
+        }
     }
 
     @Override protected void onStart() { super.onStart(); started = true; run(true); }
@@ -121,6 +161,7 @@ public final class CompanionScreen extends Activity {
     @Override protected void onStop() { started = false; run(false); super.onStop(); }
     @Override protected void onDestroy() {
         run(false);
+        if (controllerMode) { PhoneController.release(); controllerView = null; controllerMode = false; }
         if (panel != null) { try { panel.dismiss(); } catch (RuntimeException ignored) {} panel = null; }
         if (current == this) { current = null; Companion.screenGone(); }   // gone without close(): Home or Recents on this display (noHistory)
         super.onDestroy();

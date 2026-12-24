@@ -68,6 +68,10 @@ final class TouchControls extends View {
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
     private final boolean host;    // a host is loaded in this process; without one (Settings' preview and editor, withoutHost) touches light the controls in Java
+    private final boolean remote;  // phone screen controller mode (PhoneController): no picture rect, independent of game screen shown pref
+    private boolean yielded;       // true on the game screen's overlay while a phone controller drives the host
+    private static TouchControls activeRemote;
+    private static TouchControls activeGame;
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
     private boolean available;     // the host takes a layout (nxhost_touch_controls_set): the controls can be drawn
     private boolean shown = true;
@@ -155,22 +159,72 @@ final class TouchControls extends View {
     private final RectF rect = new RectF();
     private final ControlsPainter painter = new ControlsPainter(getResources().getDisplayMetrics().density);   // the controls' look and colours
 
-    TouchControls(Context c, boolean input) { this(c, input, true); }
+    TouchControls(Context c, boolean input) { this(c, input, true, false); }
 
     /** The controls without a game or host (Settings' preview and its editor): always drawn, over a dark sample picture; a touch lights the control */
-    static TouchControls withoutHost(Context c) { return new TouchControls(c, false, false); }
+    static TouchControls withoutHost(Context c) { return new TouchControls(c, false, false, false); }
 
-    private TouchControls(Context c, boolean input, boolean host) {
+    /** Phone screen controller mode (PhoneController): draws full-screen controls on the built-in display while the game runs on a TV or DeX monitor */
+    static TouchControls forPhoneController(Context c, String titleId) {
+        TouchControls tc = new TouchControls(c, Native.hasInput(), true, true);
+        tc.setGame(titleId);
+        tc.setMode(MODE_AUTO);
+        tc.shown = true;
+        return tc;
+    }
+
+    private TouchControls(Context c, boolean input, boolean host, boolean remote) {
         super(c);
         this.input = input;
         this.host = host;
+        this.remote = remote;
+        if (!remote && host) {
+            activeGame = this;
+            if (activeRemote != null) yielded = true;
+        }
         readPrefs();
         rule.wake(android.os.SystemClock.uptimeMillis());
-        shown = !host || prefs().getBoolean("shown", true);   // the preview shows the controls even when they were hidden in a game
+        shown = !host || remote || prefs().getBoolean("shown", true);   // the preview and phone controller show the controls even when hidden on the game screen
         line.setStyle(Paint.Style.STROKE);
         text.setTextAlign(Paint.Align.CENTER);
         text.setFakeBoldText(true);
         setHapticFeedbackEnabled(true);
+    }
+
+    private boolean canDriveHost() { return input && !yielded && (!remote || activeRemote == this); }
+
+    static boolean isRemoteAttached(TouchControls r) { return r != null && activeRemote == r; }
+    static boolean hasActiveRemote() { return activeRemote != null; }
+
+    /** Attaches or detaches the phone controller view, yielding or restoring the game display's own overlay. */
+    static void attachRemote(TouchControls r) {
+        if (activeRemote == r) return;
+        TouchControls prev = activeRemote;
+        activeRemote = r;
+        if (prev != null && r == null) {
+            if (activeGame != null) activeGame.setYielded(false);
+        } else if (r != null) {
+            if (activeGame != null) {
+                activeGame.setYielded(true);
+                if (activeGame.rule.padUsed()) r.setGamepad(true);
+            }
+            if (r.getWidth() > 0 && r.getHeight() > 0) r.layout(r.getWidth(), r.getHeight());
+        }
+    }
+
+    /** Temporarily yields host touch-control ownership while a phone controller view is active on the built-in display. */
+    void setYielded(boolean on) {
+        if (yielded == on) return;
+        yielded = on;
+        if (on) {
+            removeCallbacks(hideCheck);
+            Arrays.fill(pressed, 0); Arrays.fill(prev, 0); Arrays.fill(sticks, 0);
+            Arrays.fill(floatId, -1); Arrays.fill(held, false); ownPtr.clear();
+            invalidate();
+        } else {
+            if (getWidth() > 0 && getHeight() > 0) layout(getWidth(), getHeight());
+            else apply();
+        }
     }
 
     private void readPrefs() {
@@ -206,7 +260,7 @@ final class TouchControls extends View {
 
     void refreshPrefs() {
         if (editing) return;
-        if (host) { int m = mode(getContext(), titleId); if (m != mode) setMode(m); }   // Show changed on a page
+        if (host && !remote) { int m = mode(getContext(), titleId); if (m != mode) setMode(m); }   // Show changed on a page
         float[] before = shiftValues(w2l());
         float scaleBefore = scale;
         boolean fitBefore = fit;
@@ -250,6 +304,7 @@ final class TouchControls extends View {
 
     /** A real controller used, its first button or a stick pushed past half (Auto hides the controls), or the last one gone (they come back, unless the user hid them) */
     void setGamepad(boolean used) {
+        if (!remote && activeRemote != null) activeRemote.setGamepad(used);
         if (used && touchPlays) return;   // player 1 beside the controllers: Auto keeps them
         if (rule.padUsed() == used) return;
         if (used) rule.padInput(); else rule.padsGone();
@@ -324,7 +379,7 @@ final class TouchControls extends View {
     }
 
     private void apply() {
-        if (input) Native.touchControlsEnable(active() && !editing);   // off: every touch in the picture is the game's touchscreen
+        if (canDriveHost()) Native.touchControlsEnable(active() && !editing);   // off: every touch in the picture is the game's touchscreen
         scheduleHide();
         Arrays.fill(pressed, 0); Arrays.fill(prev, 0); Arrays.fill(sticks, 0);
         if (!active() || editing) Arrays.fill(floatId, -1);   // disabled: the host let go of every pointer (it keeps them while it stays enabled)
@@ -333,13 +388,13 @@ final class TouchControls extends View {
 
     /** Hide after no touch: checked when the time since the last touch is up (never while a finger is down: its lift checks again) */
     private final Runnable hideCheck = () -> {
-        if (editing || !wouldShow()) return;
+        if (editing || yielded || remote && activeRemote != this || !wouldShow()) return;
         if (rule.tick(android.os.SystemClock.uptimeMillis(), hideAfter * 1000L)) { note("on-screen controls hidden after " + hideAfter + " s without a touch"); apply(); }
         else if (!rule.idle() && !rule.fingers()) scheduleHide();
     };
     private void scheduleHide() {
         removeCallbacks(hideCheck);
-        if (host && hideAfter > 0 && !editing && wouldShow() && !rule.idle() && !rule.fingers())
+        if (host && !yielded && (!remote || activeRemote == this) && hideAfter > 0 && !editing && wouldShow() && !rule.idle() && !rule.fingers())
             postDelayed(hideCheck, Math.max(0, rule.due(hideAfter * 1000L) - android.os.SystemClock.uptimeMillis()) + 20);
     }
 
@@ -376,7 +431,7 @@ final class TouchControls extends View {
     private void toggle() {
         shown = !shown;
         rule.wake(android.os.SystemClock.uptimeMillis());
-        prefs().edit().putBoolean("shown", shown).commit();
+        if (!remote) prefs().edit().putBoolean("shown", shown).commit();
         note("on-screen controls " + (active() ? "shown" : "hidden") + " by the user");
         apply();
     }
@@ -420,10 +475,15 @@ final class TouchControls extends View {
             }
             prof = key; load();
         }
-        float[] p = PictureFit.rect(w, h, placeX, placeY, stretch, pictureSize, aspect);
-        picX = p[0]; picY = p[1]; picW = p[2]; picH = p[3];
-        if (input) {
-            Native.picturePlace(placeX, placeY); Native.touchLayout(w, h, picX, picY, picW, picH);
+        if (remote) {
+            picX = 0; picY = 0; picW = 0; picH = 0;
+        } else {
+            float[] p = PictureFit.rect(w, h, placeX, placeY, stretch, pictureSize, aspect);
+            picX = p[0]; picY = p[1]; picW = p[2]; picH = p[3];
+        }
+        if (canDriveHost()) {
+            if (remote) Native.touchLayout(w, h, 0, 0, 0, 0);
+            else { Native.picturePlace(placeX, placeY); Native.touchLayout(w, h, picX, picY, picW, picH); }
             SharedPreferences t = prefs();   // the feel: no rows yet, the defaults unless the store has values
             Native.touchTune(t.getInt("pair", 50), t.getInt("diagonal", 80), t.getBoolean("dpad_slide", true), t.getInt("method", 0), t.getInt("contact", 100));
         }
@@ -459,15 +519,21 @@ final class TouchControls extends View {
             f[6 * i] = kind[i]; f[6 * i + 1] = buttons[i]; f[6 * i + 2] = stick[i];
             f[6 * i + 3] = cx[i] / w - (kind[i] == STICK && smode[stick[i]] != StickFloat.FIXED ? PARK : 0); f[6 * i + 4] = cy[i] / h; f[6 * i + 5] = r[i] / h;
         }
-        int kept = input ? Native.touchControlsSet(f) : host ? -1 : nHost;   // without a host nothing is handed over, and everything is drawn
-        Arrays.fill(floatId, -1);   // a new layout: the host let go of every pointer
-        boolean was = available;
-        available = kept == nHost;
-        if (!available && was != available) note("on-screen controls: this host takes no layout (" + kept + "): not drawn");
+        if (canDriveHost()) {
+            int kept = Native.touchControlsSet(f);
+            Arrays.fill(floatId, -1);   // a new layout: the host let go of every pointer
+            boolean was = available;
+            available = kept == nHost;
+            if (!available && was != available) note("on-screen controls: this host takes no layout (" + kept + "): not drawn");
+        } else {
+            Arrays.fill(floatId, -1);
+            if (!host) available = true;
+            else if (!input) available = false;
+        }
         if (!editing) note(String.format(java.util.Locale.ROOT, "on-screen controls: %d in a %dx%d view (%.1f dp high, %.2f px a unit, screen %s, %s), picture x %.3f y %.3f, size %.2f, opacity %.2f, %s",
                 n, w, h, h / dp, u, prof, source, picX, picY, scale, opacity, active() ? "shown" : "hidden")
                 + (stretch || pictureSize < PictureFit.SIZE_MAX ? ", picture " + (stretch ? "stretched" : "fitted") + " at " + pictureSize + " %" : ""));
-        if (!host) sample = new LinearGradient(0, picY * h, 0, (picY + picH) * h, Color.rgb(44, 54, 68), Color.rgb(14, 17, 22), Shader.TileMode.CLAMP);
+        if (!host && !remote) sample = new LinearGradient(0, picY * h, 0, (picY + picH) * h, Color.rgb(44, 54, 68), Color.rgb(14, 17, 22), Shader.TileMode.CLAMP);
         apply();
         if (onLaidOut != null) onLaidOut.run();
     }
@@ -1042,10 +1108,10 @@ final class TouchControls extends View {
                 waitT[s] = -1;
                 if (st != StickFloat.FLOAT) {   // lifted before it moved: a tap where it came down goes to the game's touchscreen, a rested thumb to nothing
                     floatId[s] = -1; invalidate();   // drawn back home
-                    if (st == StickFloat.TAP && input) tap(s, waitX[s] / w, waitY[s] / h, held);
+                    if (st == StickFloat.TAP && canDriveHost() && !remote) tap(s, waitX[s] / w, waitY[s] / h, held);
                     return;
                 }
-                if (input) Native.touch2(MotionEvent.ACTION_POINTER_DOWN, id, (waitX[s] + floatDx[s]) / w, (waitY[s] + floatDy[s]) / h, major / h);   // it moved: the stick, from its centre
+                if (canDriveHost()) Native.touch2(MotionEvent.ACTION_POINTER_DOWN, id, (waitX[s] + floatDx[s]) / w, (waitY[s] + floatDy[s]) / h, major / h);   // it moved: the stick, from its centre
                 swX[s] = waitX[s]; swY[s] = waitY[s];
             }
             if (smode[s] == StickFloat.SWIPE) {   // the movement since the last event tilts it, not the place; full tilt at 0.8 radii (input_map.c STICK_FULL)
@@ -1057,12 +1123,12 @@ final class TouchControls extends View {
             } else { x += floatDx[s]; y += floatDy[s]; }
             if (up) { floatId[s] = -1; invalidate(); }   // drawn back home
         }
-        if (input) Native.touch2(action, id, x / w, y / h, major / h);   // with the contact size (input_map.c: Contact area)
+        if (canDriveHost()) Native.touch2(action, id, x / w, y / h, major / h);   // with the contact size (input_map.c: Contact area)
     }
 
     /** Swipe: the finger rested SWIPE_REST_MS, the stick goes back to its centre */
     private void restStick(int s) {
-        if (floatId[s] >= 0 && waitT[s] < 0 && input) Native.touch2(MotionEvent.ACTION_MOVE, floatId[s], (waitX[s] + floatDx[s]) / getWidth(), (waitY[s] + floatDy[s]) / getHeight(), 0);   // no contact size: the stick back at its centre
+        if (floatId[s] >= 0 && waitT[s] < 0 && canDriveHost()) Native.touch2(MotionEvent.ACTION_MOVE, floatId[s], (waitX[s] + floatDx[s]) / getWidth(), (waitY[s] + floatDy[s]) / getHeight(), 0);   // no contact size: the stick back at its centre
     }
 
     // a waiting touch that turned out a tap (send): pressed now and let go as long after as the finger was down, as Fixed would have sent it (a press and a release in
@@ -1079,6 +1145,7 @@ final class TouchControls extends View {
     private boolean onToggle(float x, float y) { float dx = x - tx, dy = y - ty, g = tr * 2.4f; return button && visible() && dx * dx + dy * dy <= g * g; }   // 24 units: a 48 dp target
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (yielded || remote && activeRemote != this) return false;
         if (editing) return editTouch(e);
         if (!host) {   // Settings' preview: its page does not scroll while a finger is on it; a tap opens the editor full screen (onTap)
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
@@ -1181,8 +1248,8 @@ final class TouchControls extends View {
     private void poll(MotionEvent e) {
         if (!active()) return;
         float s0 = sticks[0], s1 = sticks[1], s2 = sticks[2], s3 = sticks[3];
-        if (host) Native.touchControlsState(pressed, sticks);
-        else light(e);
+        if (host && canDriveHost()) Native.touchControlsState(pressed, sticks);
+        else if (!host) light(e);
         boolean changed = s0 != sticks[0] || s1 != sticks[1] || s2 != sticks[2] || s3 != sticks[3], tick = false;
         for (int s = 0; s < 2; s++) {   // a floated stick's first tilt past 0.3, as the host has it: the log says each mode works
             if (floatId[s] < 0) { tiltSaid[s] = false; continue; }
@@ -1237,7 +1304,8 @@ final class TouchControls extends View {
     }
 
     @Override protected void onDraw(Canvas c) {
-        if (sample != null && editing) {   // Settings' full-screen editor: a dark grid of Grid size, and the picture's place outlined (drawEditor)
+        if (yielded) return;
+        if (!remote && sample != null && editing) {   // Settings' full-screen editor: a dark grid of Grid size, and the picture's place outlined (drawEditor)
             c.drawColor(Color.rgb(16, 17, 20));
             if (backdrop != null) drawBackdrop(c);   // the grid over it
             float g = gridDp * getResources().getDisplayMetrics().density, sw0 = line.getStrokeWidth();
@@ -1245,7 +1313,7 @@ final class TouchControls extends View {
             for (float gx = g; gx < getWidth(); gx += g) c.drawLine(gx, 0, gx, getHeight(), line);
             for (float gy = g; gy < getHeight(); gy += g) c.drawLine(0, gy, getWidth(), gy, line);
             line.setStrokeWidth(sw0);
-        } else if (sample != null) {
+        } else if (!remote && sample != null) {
             c.drawColor(Color.BLACK);
             if (backdrop != null) drawBackdrop(c);
             else {

@@ -333,6 +333,9 @@ public final class PeanutsPrefs {
      *  shows (Android mirrors the screen, a handheld's firmware may turn its own screens off), and Peanuts only keeps its pages off the TV */
     public static boolean tvPlay(Context c) { return of(c).getBoolean("tv_play", false); }
     public static void tvPlay(Context c, boolean on) { of(c).edit().putBoolean("tv_play", on).apply(); }
+    /** Settings › Screens › Phone screen as controller: true (default) uses this device's screen as a virtual controller while a game plays on a TV or DeX monitor */
+    public static boolean tvPhoneController(Context c) { return of(c).getBoolean("tv_phone_controller", true); }
+    public static void tvPhoneController(Context c, boolean on) { of(c).edit().putBoolean("tv_phone_controller", on).apply(); }
     /** Settings › Screens › Companion on a TV (#1087): while a game plays on the device, its companion goes to a connected TV or monitor. Play on the TV
      *  ({@link #tvPlay}) comes first: with it on, the game goes to the TV and the companion stays on the device */
     public static boolean tvCompanion(Context c) { return of(c).getBoolean("tv_companion", false); }

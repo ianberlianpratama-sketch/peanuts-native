@@ -37,7 +37,7 @@ public final class LibrarySettings {
     public static final int REQ_MOD_FOLDER = 69, REQ_MOD_ZIP = 70;
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static String fontsState;   // "Reading the firmware…" and what came of it, while the rows show
-    private static PUi.Setting keysRow, fontsRow, directNspRow, companionsRow, themeRow, hapticsRow, motionRow, soundsRow, swapRow, tvRow, tvCompanionRow, besideRow, bottomRow, gamesRow, smoothRow, mixAudioRow, devRow, homeViewRow, rescanRow;
+    private static PUi.Setting keysRow, fontsRow, directNspRow, companionsRow, themeRow, hapticsRow, motionRow, soundsRow, swapRow, tvRow, tvControllerRow, tvCompanionRow, besideRow, bottomRow, gamesRow, smoothRow, mixAudioRow, devRow, homeViewRow, rescanRow;
     private static Activity rowsOf;
     private static boolean rescanAsked;   // Rescan was tapped: its row says what the scan found
 
@@ -128,6 +128,11 @@ public final class LibrarySettings {
             refreshRows();
         });
         card.addView(tvRow.view);
+        // Phone screen as controller: while a game plays on a TV or DeX monitor, the built-in screen shows virtual controls instead of staying black
+        tvControllerRow = new PUi.Setting(a, "", "Phone screen as controller", null)
+                .toggle(a, PeanutsPrefs.tvPhoneController(a), (b, on) -> { Feel.toggled(b, on); PeanutsPrefs.tvPhoneController(a, on); refreshRows(); });
+        tvControllerRow.view.setOnClickListener(v -> tvControllerRow.toggle.toggle());
+        card.addView(tvControllerRow.view);
         // Bottom screen (BottomScreen) and Games without a companion: what a second screen shows, only where there is one (BottomScreen and the game's page
         // use the device's own second screen only, dev.peanuts.Screens.deviceScreen); Settings › Screens names them in a line on any other device (ScreensCard)
         bottomRow = gamesRow = null;
@@ -313,6 +318,7 @@ public final class LibrarySettings {
         if (tvRow != null) tvRow.value(PeanutsPrefs.tvPlay(a)
                 ? "Play on the TV: a game starts full screen on a TV or monitor. Tap to follow the system."
                 : "System: a TV or monitor shows what Android sends it. Tap to start games on the TV instead.");
+        if (tvControllerRow != null) tvControllerRow.value(PeanutsPrefs.tvPhoneController(a) ? "On" : "Off");
         if (bottomRow != null) bottomRow.value(PeanutsPrefs.bottomScreen(a) ? "On: a second screen shows the game you are on, with Play and its page. Tap to leave that screen to Android."
                 : "Off: a second screen shows Android's own launcher while you are here. Tap to turn it on.");
         if (besideRow != null) besideRow.value(PeanutsPrefs.beside(a)
