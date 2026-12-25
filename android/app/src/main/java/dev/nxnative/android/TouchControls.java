@@ -387,11 +387,12 @@ final class TouchControls extends View {
     }
 
     /** Hide after no touch: checked when the time since the last touch is up (never while a finger is down: its lift checks again) */
-    private final Runnable hideCheck = () -> {
+    private final Runnable hideCheck = () -> checkHide();
+    private void checkHide() {
         if (editing || yielded || remote && activeRemote != this || !wouldShow()) return;
         if (rule.tick(android.os.SystemClock.uptimeMillis(), hideAfter * 1000L)) { note("on-screen controls hidden after " + hideAfter + " s without a touch"); apply(); }
         else if (!rule.idle() && !rule.fingers()) scheduleHide();
-    };
+    }
     private void scheduleHide() {
         removeCallbacks(hideCheck);
         if (host && !yielded && (!remote || activeRemote == this) && hideAfter > 0 && !editing && wouldShow() && !rule.idle() && !rule.fingers())
